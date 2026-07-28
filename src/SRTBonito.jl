@@ -1,26 +1,23 @@
 module SRTBonito
 
 using Bonito
-using WGLMakie
 using Observables
 using Sockets
-using Makie
 using OrderedCollections: OrderedDict
 using PrecompileTools
 
 include("tcp_client.jl")
 include("config.jl")
 include("components.jl")
+include("plotly.jl")
 include("app_builder.jl")
 
 export TcpClient, connect_stream!, connect_params!, send_params!,
-       get_history, get_latest, close!
+       get_history, get_history_since, get_latest, close!
 export AppConfig, ParamDef, PlotDef, TraceDef
-export build_app, serve_app
-
-function __init__()
-    WGLMakie.activate!(; resize_to = :parent)
-end
+export build_app, serve_app,
+       build_sidebar, dashboard_layout, fetch_histories!,
+       append_histories!, update_status_obs!
 
 @setup_workload begin
     config = AppConfig(
@@ -39,15 +36,7 @@ end
     )
     @compile_workload begin
         try
-            app = build_app(config)
-        catch
-        end
-
-        fig = Figure()
-        ax = Axis(fig[1, 1])
-        lines!(ax, [0.0, 1.0], [0.0, 1.0])
-        try
-            Bonito.jsrender(Session(), fig)
+            build_app(config)
         catch
         end
     end

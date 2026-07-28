@@ -1,6 +1,7 @@
 using Test
 using SRTBonito
 import Sockets
+using Observables
 
 @testset "SRTBonito" begin
     @testset "Config types" begin
@@ -23,6 +24,52 @@ import Sockets
         @test isempty(c.signal_names)
         @test c.maxlen == 3000
         @test !c.running
+    end
+
+    @testset "Shared dashboard primitives" begin
+        client = TcpClient(; stream_port=1, param_port=2)
+        client.history["a"] = SRTBonito.HistoryBuffer(3)
+        client.history["b"] = SRTBonito.HistoryBuffer(3)
+        push!(client.history["a"], 1.0, 2.0)
+        push!(client.history["b"], 3.0)
+
+        a = Observable(Float64[])
+        b = Observable(Float64[])
+        @test fetch_histories!([a, b], client, ["a", "b"])
+        @test a[] == [1.0]
+        @test b[] == [3.0]
+        @test_throws DimensionMismatch fetch_histories!([a], client, ["a", "b"])
+        status = Observable("")
+        status_class = Observable("")
+        for (name, value) in
+            (("running", 1.0), ("elapsed", 2.5), ("duration", 30.0))
+            client.history[name] = SRTBonito.HistoryBuffer(3)
+            push!(client.history[name], value)
+        end
+        update_status_obs!(client, status, status_class)
+        @test startswith(status[], "Running: 2.5")
+        @test status_class[] == "srt-status srt-status-running"
+    end
+
+    @testset "Ring history and incremental updates" begin
+        client = TcpClient(; stream_port=1, param_port=2, maxlen=3)
+        history = SRTBonito.HistoryBuffer(3)
+        client.history["signal"] = history
+        push!(history, 1.0, 2.0, 3.0, 4.0)
+
+        @test get_history(client, "signal") == [2.0, 3.0, 4.0]
+        samples, cursor = get_history_since(client, "signal", UInt64(0))
+        @test samples == [2.0, 3.0, 4.0]
+        @test cursor == 4
+
+        observable = Observable(Float64[])
+        cursor_ref = Ref(UInt64(0))
+        @test append_histories!([observable], client, ["signal"], cursor_ref; maxlen=2)
+        @test observable[] == [3.0, 4.0]
+        push!(history, 5.0)
+        @test append_histories!([observable], client, ["signal"], cursor_ref; maxlen=2)
+        @test observable[] == [4.0, 5.0]
+        @test !append_histories!([observable], client, ["signal"], cursor_ref; maxlen=2)
     end
 
     @testset "TCP handshake round-trip" begin

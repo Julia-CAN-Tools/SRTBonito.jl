@@ -2,7 +2,7 @@
 Base.@kwdef struct TraceDef
     signal::String                                    # e.g. "can_state.Theta1"
     label::String                                     # e.g. "theta1"
-    color::Union{Symbol, Nothing} = nothing           # Makie color, auto if nothing
+    color::Union{Symbol, Nothing} = nothing           # CSS color name, auto if nothing
     linestyle::Union{Symbol, Nothing} = nothing       # :solid, :dash, etc.
     mode::Symbol = :lines                             # :lines, :scatter, :linesscatter
 end
@@ -41,6 +41,7 @@ Base.@kwdef struct AppConfig
     plots::Vector{PlotDef}                            # exactly 4 for 2×2 grid
     include_reset::Bool = false
     interval_ms::Int = 200
+    plot_max_points::Int = 1000
     sidebar_width::String = "280px"
     extra_params::Dict{String,Float64} = Dict{String,Float64}()
     param_builder::Union{Function, Nothing} = nothing # optional callable(widget_values) → param_dict

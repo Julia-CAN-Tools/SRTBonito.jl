@@ -12,6 +12,43 @@ This is a direct Julia port of the original simulator client used by the web UI.
 const _MAX_SIGNAL_COUNT = 10_000
 const _MAX_SIGNAL_NAME_LEN = 256
 
+"""Fixed-capacity signal history with monotonically increasing sample sequence."""
+mutable struct HistoryBuffer <: AbstractVector{Float64}
+    data::Vector{Float64}
+    first::Int
+    count::Int
+    total::UInt64
+end
+
+HistoryBuffer(capacity::Int) = begin
+    capacity > 0 || throw(ArgumentError("history capacity must be positive"))
+    HistoryBuffer(Vector{Float64}(undef, capacity), 1, 0, UInt64(0))
+end
+
+Base.IndexStyle(::Type{HistoryBuffer}) = IndexLinear()
+Base.size(history::HistoryBuffer) = (history.count,)
+Base.length(history::HistoryBuffer) = history.count
+
+function Base.getindex(history::HistoryBuffer, index::Int)
+    checkbounds(history, index)
+    physical = mod1(history.first + index - 1, length(history.data))
+    return @inbounds history.data[physical]
+end
+
+function Base.push!(history::HistoryBuffer, value::Float64)
+    capacity = length(history.data)
+    if history.count < capacity
+        physical = mod1(history.first + history.count, capacity)
+        @inbounds history.data[physical] = value
+        history.count += 1
+    else
+        @inbounds history.data[history.first] = value
+        history.first = mod1(history.first + 1, capacity)
+    end
+    history.total += UInt64(1)
+    return history
+end
+
 mutable struct TcpClient
     host::String
     stream_port::Int
@@ -21,7 +58,7 @@ mutable struct TcpClient
     param_names::Vector{String}
 
     # History: ring buffer via Vector + manual truncation
-    history::Dict{String, Vector{Float64}}
+    history::Dict{String, HistoryBuffer}
     maxlen::Int
     lock::ReentrantLock
     running::Bool
@@ -35,7 +72,7 @@ function TcpClient(; host="localhost", stream_port=9101, param_port=9100, maxlen
     return TcpClient(
         host, stream_port, param_port,
         String[], String[],
-        Dict{String,Vector{Float64}}(), maxlen,
+        Dict{String,HistoryBuffer}(), maxlen,
         ReentrantLock(), false,
         nothing, nothing, nothing,
     )
@@ -76,7 +113,7 @@ function ensure_connected!(client::TcpClient)
                 client.signal_names = names
                 for name in names
                     if !haskey(client.history, name)
-                        client.history[name] = Float64[]
+                        client.history[name] = HistoryBuffer(client.maxlen)
                     end
                 end
                 client.running = true
@@ -145,7 +182,6 @@ function _reader_loop!(client::TcpClient)
                 for (i, name) in enumerate(client.signal_names)
                     h = client.history[name]
                     push!(h, ltoh(values[i]))
-                    length(h) > client.maxlen && popfirst!(h)
                 end
             end
         catch e
@@ -195,7 +231,32 @@ function get_history(client::TcpClient, name::String)
     lock(client.lock) do
         buf = get(client.history, name, nothing)
         buf === nothing && return Float64[]
-        return copy(buf)
+        return collect(buf)
+    end
+end
+
+"""
+    get_history_since(client, name, cursor) -> (samples, next_cursor)
+
+Return only samples appended after `cursor`. If the cursor predates the retained
+ring-buffer window, return the complete retained window.
+"""
+function get_history_since(client::TcpClient, name::String, cursor::UInt64)
+    lock(client.lock) do
+        history = get(client.history, name, nothing)
+        history === nothing && return Float64[], cursor
+
+        retained_start = history.total - UInt64(history.count)
+        effective_cursor = max(cursor, retained_start)
+        new_count = Int(history.total - effective_cursor)
+        new_count == 0 && return Float64[], history.total
+
+        first_logical = history.count - new_count + 1
+        samples = Vector{Float64}(undef, new_count)
+        for output_index in eachindex(samples)
+            samples[output_index] = history[first_logical + output_index - 1]
+        end
+        return samples, history.total
     end
 end
 
